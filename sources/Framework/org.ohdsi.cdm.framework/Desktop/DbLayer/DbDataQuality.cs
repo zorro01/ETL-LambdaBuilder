@@ -7,8 +7,7 @@ using System.Globalization;
 namespace org.ohdsi.cdm.framework.desktop.DbLayer
 {
     /// <summary>
-    /// Data access for the central <c>EtlDataQuality</c> table (intermediate data quality results).
-    /// Same database as EtlLog / EtlReconciliation / EtlNotification.
+    /// Data access for data-quality events in the shared EtlMonitor table.
     /// </summary>
     public class DbDataQuality(string connectionString)
     {
@@ -16,35 +15,27 @@ namespace org.ohdsi.cdm.framework.desktop.DbLayer
 
         public void Write(DataQualityResult r)
         {
-            const string query =
-                "INSERT INTO EtlDataQuality (BuildingId, ChunkId, SliceId, Attempt, Stage, CheckId, TableName, CheckName, Severity, " +
-                "TotalCount, FailedCount, FailedPercent, ThresholdPercent, Status, SamplePersonIds, MachineName, CreatedAt) " +
-                "VALUES (@buildingId, @chunkId, @sliceId, @attempt, @stage, @checkId, @tableName, @checkName, @severity, " +
-                "@totalCount, @failedCount, @failedPercent, @thresholdPercent, @status, @samplePersonIds, @machineName, @createdAt);";
-
-            using var connection = SqlConnectionHelper.OpenMssqlConnection(_connectionString);
-            using var cmd = SqlConnectionHelper.CreateCommand(query, connection);
-
-            AddParameter(cmd, "@buildingId", DbType.Int32, r.BuildingId.HasValue ? r.BuildingId.Value : DBNull.Value);
-            AddParameter(cmd, "@chunkId", DbType.Int32, r.ChunkId.HasValue ? r.ChunkId.Value : DBNull.Value);
-            AddParameter(cmd, "@sliceId", DbType.String, string.IsNullOrEmpty(r.SliceId) ? DBNull.Value : r.SliceId);
-            AddParameter(cmd, "@attempt", DbType.Int32, r.Attempt.HasValue ? r.Attempt.Value : DBNull.Value);
-            AddParameter(cmd, "@stage", DbType.String, r.Stage);
-            AddParameter(cmd, "@checkId", DbType.String, r.Check.Id);
-            AddParameter(cmd, "@tableName", DbType.String, r.Check.Table);
-            AddParameter(cmd, "@checkName", DbType.String, r.Check.Name);
-            AddParameter(cmd, "@severity", DbType.String, r.Check.Severity.ToString());
-            AddParameter(cmd, "@totalCount", DbType.Int64, r.TotalCount);
-            AddParameter(cmd, "@failedCount", DbType.Int64, r.FailedCount);
-            AddParameter(cmd, "@failedPercent", DbType.Double, Math.Round(r.FailedPercent, 4));
-            AddParameter(cmd, "@thresholdPercent", DbType.Double, r.ThresholdPercent);
-            AddParameter(cmd, "@status", DbType.String, r.Status.ToString());
-            AddParameter(cmd, "@samplePersonIds", DbType.String,
-                r.SamplePersonIds.Count == 0 ? DBNull.Value : string.Join(",", r.SamplePersonIds));
-            AddParameter(cmd, "@machineName", DbType.String, Environment.MachineName);
-            AddParameter(cmd, "@createdAt", DbType.DateTime, DateTime.UtcNow);
-
-            cmd.ExecuteNonQuery();
+            new DbEtlMonitor(_connectionString).Write(new EtlMonitorEntry
+            {
+                EventType = "DataQuality",
+                BuildingId = r.BuildingId,
+                ChunkId = r.ChunkId,
+                SliceId = r.SliceId,
+                Attempt = r.Attempt,
+                Stage = r.Stage,
+                Severity = r.Check.Severity.ToString(),
+                Status = r.Status.ToString(),
+                Message = r.Check.Description,
+                TableName = r.Check.Table,
+                CheckName = r.Check.Name,
+                CheckId = r.Check.Id,
+                Pattern = r.Check.Pattern,
+                TotalCount = r.TotalCount,
+                FailedCount = r.FailedCount,
+                FailedPercent = Math.Round(r.FailedPercent, 4),
+                ThresholdPercent = r.ThresholdPercent,
+                SampleIds = r.SamplePersonIds.Count == 0 ? null : string.Join(",", r.SamplePersonIds)
+            });
         }
 
         /// <summary>
@@ -55,11 +46,12 @@ namespace org.ohdsi.cdm.framework.desktop.DbLayer
         {
             const string query =
                 "SELECT CheckId, SUM(FailedCount) AS Failed, SUM(TotalCount) AS Total, COUNT(*) AS Batches " +
-                "FROM EtlDataQuality WHERE BuildingId = @buildingId AND Status = @status " +
+                "FROM EtlMonitor WHERE EventType = @eventType AND BuildingId = @buildingId AND Status = @status " +
                 "GROUP BY CheckId ORDER BY CheckId";
 
             using var connection = SqlConnectionHelper.OpenMssqlConnection(_connectionString);
             using var cmd = SqlConnectionHelper.CreateCommand(query, connection);
+            AddParameter(cmd, "@eventType", DbType.String, "DataQuality");
             AddParameter(cmd, "@buildingId", DbType.Int32, buildingId);
             AddParameter(cmd, "@status", DbType.String, DataQualityStatus.Fail.ToString());
 

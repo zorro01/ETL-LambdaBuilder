@@ -19,8 +19,8 @@ namespace org.ohdsi.cdm.framework.desktop
     /// commented-out calls to a <c>Logger.Write</c>/<c>Logger.WriteError</c> API that apparently used
     /// to exist, which is a strong signal this was already identified as a gap.
     ///
-    /// This class restores that API and backs it with a real, central, queryable table (<c>EtlLog</c>,
-    /// see DbLog) while keeping the existing Console output untouched (so nothing that currently
+    /// This class restores that API and backs it with a real, central, queryable table (<c>EtlMonitor</c>,
+    /// see DbEtlMonitor) while keeping the existing Console output untouched (so nothing that currently
     /// depends on stdout/CloudWatch/Application Insights regresses). Persisting to the central table
     /// is best-effort and opt-in:
     ///  - Desktop/etl2 gets it automatically, reusing the same connection string already used for the
@@ -65,7 +65,7 @@ namespace org.ohdsi.cdm.framework.desktop
 
         /// <summary>
         /// Writes an Info/Warning/Debug message to the console (unchanged behaviour) and, best
-        /// effort, to the central EtlLog table.
+        /// effort, to the central EtlMonitor table.
         /// </summary>
         public static void Write(LogMessageTypes type, string message, int? chunkId = null, int? buildingId = null,
             long? personId = null, string source = null)
@@ -90,7 +90,7 @@ namespace org.ohdsi.cdm.framework.desktop
 
         /// <summary>
         /// Writes an exception to the console (unchanged behaviour, same format as
-        /// <see cref="CreateExceptionString(Exception)"/>) and, best effort, to the central EtlLog table.
+        /// <see cref="CreateExceptionString(Exception)"/>) and, best effort, to the central EtlMonitor table.
         /// </summary>
         public static void WriteError(Exception e, int? chunkId = null, int? buildingId = null, long? personId = null,
             string source = null)
@@ -110,6 +110,34 @@ namespace org.ohdsi.cdm.framework.desktop
         public static void WriteError(int? chunkId, Exception e)
         {
             WriteError(e, chunkId);
+        }
+
+        /// <summary>Writes a structured load-state or run-metadata event to the central monitor.</summary>
+        public static void WriteMonitorEvent(string eventType, string status, string message,
+            int? chunkId = null, int? buildingId = null, string source = null)
+        {
+            Console.WriteLine(FormatConsoleLine(LogMessageTypes.Info, $"{eventType}={status} | {message}", chunkId, source));
+
+            var connectionString = ConnectionString;
+            if (string.IsNullOrWhiteSpace(connectionString))
+                return;
+
+            try
+            {
+                new DbEtlMonitor(connectionString).Write(new EtlMonitorEntry
+                {
+                    EventType = eventType,
+                    BuildingId = ResolveBuildingId(buildingId),
+                    ChunkId = chunkId,
+                    Status = status,
+                    Source = source,
+                    Message = message
+                });
+            }
+            catch (Exception e)
+            {
+                Console.WriteLine($"[EtlMonitor] could not persist {eventType}={status}: {e.Message}");
+            }
         }
 
         private static int? ResolveBuildingId(int? buildingId)
@@ -152,10 +180,9 @@ namespace org.ohdsi.cdm.framework.desktop
                 buildingId = ResolveBuildingId(buildingId);
                 new DbLog(connectionString).Write(type, buildingId, chunkId, personId, source, message, exception);
             }
-            catch
+            catch (Exception e)
             {
-                // A logging failure (e.g. EtlLog table missing, DB unreachable) must never break
-                // the ETL pipeline - it has already been printed to the console above.
+                Console.WriteLine($"[EtlMonitor] could not persist log event: {e.Message}");
             }
         }
 

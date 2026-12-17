@@ -35,7 +35,7 @@ public class FunctionCdmEtl
         // This function already has Application Insights (via ILogger) for per-instance logs, but
         // that is not a single queryable place shared with the desktop "etl2" orchestrator or the
         // AWS Lambda builder. Setting EtlLogConnectionString lets every Error/Warning raised here
-        // also land in the same central EtlLog table used by the rest of the pipeline - optional,
+        // also land in the same central EtlMonitor table used by the rest of the pipeline - optional,
         // no-op if not configured. See org.ohdsi.cdm.framework.desktop.Logger.
         framework.desktop.Logger.Configure(Environment.GetEnvironmentVariable("EtlLogConnectionString"));
 

@@ -19,7 +19,7 @@ namespace org.ohdsi.cdm.framework.desktop.Notifications
     ///    emailed at most once per <see cref="NotificationSettings.DedupWindowMinutes"/>;
     ///  - rate limit: at most <see cref="NotificationSettings.MaxPerHour"/> emails per rolling hour;
     ///  - both are enforced in-process and, when the central database is configured, across all
-    ///    processes through the <c>EtlNotification</c> table (which is also the audit trail);
+    ///    processes through the <c>EtlMonitor</c> table (which is also the audit trail);
     ///  - suppressed notifications are counted and mentioned in the next email;
     ///  - secrets (passwords, keys, tokens) are masked before anything is sent;
     ///  - a notification failure is printed to the console and never thrown.
@@ -274,7 +274,7 @@ namespace org.ohdsi.cdm.framework.desktop.Notifications
             {
                 var text = Redact(details);
                 if (text.Length > MaxDetailsLength)
-                    text = text[..MaxDetailsLength] + Environment.NewLine + "... (truncated, see EtlLog for the full text)";
+                    text = text[..MaxDetailsLength] + Environment.NewLine + "... (truncated, see EtlMonitor for the full text)";
 
                 sb.AppendLine();
                 sb.AppendLine("Details:");
@@ -285,19 +285,19 @@ namespace org.ohdsi.cdm.framework.desktop.Notifications
             {
                 sb.AppendLine();
                 sb.AppendLine($"Note: {suppressed} other notification(s) were suppressed since the last email " +
-                              "(duplicates or hourly limit). See EtlLog for every occurrence.");
+                              "(duplicates or hourly limit). See EtlMonitor for every occurrence.");
             }
 
             sb.AppendLine();
             sb.AppendLine("Where to look (central builder database):");
             if (buildingId.HasValue)
             {
-                sb.AppendLine($"  SELECT * FROM EtlLog WHERE BuildingId = {buildingId} AND Level = 'Error' ORDER BY CreatedAt DESC;");
-                sb.AppendLine($"  SELECT * FROM EtlReconciliation WHERE BuildingId = {buildingId} AND IsBalanced = 0 ORDER BY CreatedAt DESC;");
+                sb.AppendLine($"  SELECT * FROM EtlMonitor WHERE EventType = 'Log' AND BuildingId = {buildingId} AND Level = 'Error' ORDER BY CreatedAt DESC;");
+                sb.AppendLine($"  SELECT * FROM EtlMonitor WHERE EventType = 'Reconciliation' AND BuildingId = {buildingId} AND IsBalanced = 0 ORDER BY CreatedAt DESC;");
             }
             else
             {
-                sb.AppendLine("  SELECT * FROM EtlLog WHERE Level = 'Error' ORDER BY CreatedAt DESC;");
+                sb.AppendLine("  SELECT * FROM EtlMonitor WHERE EventType = 'Log' AND Level = 'Error' ORDER BY CreatedAt DESC;");
             }
 
             sb.AppendLine();

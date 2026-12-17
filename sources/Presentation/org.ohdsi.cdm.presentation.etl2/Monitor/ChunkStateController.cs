@@ -24,7 +24,7 @@ namespace org.ohdsi.cdm.presentation.etl.Monitor
 
         public void Start()
         {
-            State = ChunkState.Running;
+            SetState(ChunkState.Running, forceWrite: true);
 
             _timer.Elapsed += new ElapsedEventHandler(OnTimedEvent);
             _timer.Interval = 300 * 1000;
@@ -47,6 +47,9 @@ namespace org.ohdsi.cdm.presentation.etl.Monitor
                 var info = CloudStorageHelper.GetRunningFunctionInfo(Settings.Current.CloudTriggerStorageName, prefix);
                 var count = info.Item1;
                 lastModified = info.Item2;
+                framework.desktop.Logger.WriteMonitorEvent("ChunkProgress", "Running",
+                    $"PendingSlices={count}; LastModifiedUtc={lastModified:O}; Check={_ckeckCount}",
+                    _chunkId, Settings.Current.Building.Id, nameof(ChunkStateController));
 
                 if (info.Item1 == 0)
                 {
@@ -64,7 +67,7 @@ namespace org.ohdsi.cdm.presentation.etl.Monitor
                     if (_ckeckCount >= 6)
                     {
                         _timer.Enabled = false;
-                        State = ChunkState.Timeout;
+                        SetState(ChunkState.Timeout);
                         framework.desktop.Logger.Write(framework.desktop.Enums.LogMessageTypes.Error,
                             $"ChunkId={_chunkId} timed out: {count} slice(s) still not processed after {_ckeckCount} checks",
                             _chunkId, source: $"{nameof(ChunkStateController)}.{nameof(OnTimedEvent)}");
@@ -78,12 +81,12 @@ namespace org.ohdsi.cdm.presentation.etl.Monitor
             catch (Exception ex)
             {
                 framework.desktop.Logger.WriteError(ex, _chunkId, source: $"{nameof(ChunkStateController)}.{nameof(OnTimedEvent)}");
-                State = ChunkState.Error;
+                SetState(ChunkState.Error);
             }
         }
         private void Validate()
         {
-            State = ChunkState.Validating;
+            SetState(ChunkState.Validating);
             try
             {
                 var validation = new Validation(Settings.Current.CloudStorageKey,
@@ -107,11 +110,11 @@ namespace org.ohdsi.cdm.presentation.etl.Monitor
 
                 if (chunkResult != null && chunkResult.IsValid && result.IsValid)
                 {
-                    State = ChunkState.Valid;
+                    SetState(ChunkState.Valid);
                 }
                 else
                 {
-                    State = ChunkState.Invalid;
+                    SetState(ChunkState.Invalid);
 
                     // An unbalanced chunk was already reported (and notified) by the reconciliation
                     // above; only report here when it is invalid for another reason.
@@ -124,8 +127,19 @@ namespace org.ohdsi.cdm.presentation.etl.Monitor
             catch (Exception ex)
             {
                 framework.desktop.Logger.WriteError(ex, _chunkId, source: $"{nameof(ChunkStateController)}.{nameof(Validate)}");
-                State = ChunkState.Error;
+                SetState(ChunkState.Error);
             }
+        }
+
+        private void SetState(ChunkState state, bool forceWrite = false)
+        {
+            if (State == state && !forceWrite)
+                return;
+
+            State = state;
+            framework.desktop.Logger.WriteMonitorEvent("ChunkState", state.ToString(),
+                $"ChunkId={_chunkId} transitioned to {state}",
+                _chunkId, Settings.Current.Building.Id, nameof(ChunkStateController));
         }
 
         private string DescribeInvalid(ChunkValidationResult chunkResult, BuildingValidationResult result)

@@ -112,33 +112,12 @@ namespace org.ohdsi.cdm.presentation.etl
                 }
                 else
                 {
-                    // Upgrade path for builder.db files created before the central EtlLog /
-                    // EtlReconciliation / EtlNotification / EtlDataQuality tables were introduced - idempotent, always safe to re-run.
+                    // The idempotent schema also creates EtlMonitor on existing builder.db files.
                     using var connection = new SQLiteConnection(builderConnectionString);
                     connection.Open();
 
                     var command = connection.CreateCommand();
-                    command.CommandText = "CREATE TABLE IF NOT EXISTS [EtlLog]([BuildingId] [int] NULL, [ChunkId] [int] NULL, " +
-                        "[PersonId] [bigint] NULL, [Level] [nvarchar](10) NOT NULL, [Source] [nvarchar](200) NULL, " +
-                        "[Message] [nvarchar](4000) NULL, [Exception] [nvarchar](4000) NULL, [MachineName] [nvarchar](100) NULL, " +
-                        "[CreatedAt] [datetime] NOT NULL);" +
-                        "CREATE TABLE IF NOT EXISTS [EtlReconciliation]([BuildingId] [int] NULL, [ChunkId] [int] NULL, " +
-                        "[SliceId] [nvarchar](50) NULL, [Attempt] [int] NULL, [Stage] [nvarchar](20) NOT NULL, " +
-                        "[InputCount] [bigint] NOT NULL, [SuccessCount] [bigint] NOT NULL, [FailedCount] [bigint] NOT NULL, " +
-                        "[SuccessRowCount] [bigint] NOT NULL, [FailedRowCount] [bigint] NOT NULL, [OverlapCount] [bigint] NOT NULL, " +
-                        "[UnaccountedCount] [bigint] NOT NULL, [UnexpectedCount] [bigint] NOT NULL, [PendingCount] [bigint] NOT NULL, " +
-                        "[IsBalanced] [int] NOT NULL, [SampleUnaccountedIds] [nvarchar](4000) NULL, [MachineName] [nvarchar](100) NULL, " +
-                        "[CreatedAt] [datetime] NOT NULL);" +
-                        "CREATE TABLE IF NOT EXISTS [EtlNotification]([NotificationKey] [nvarchar](64) NOT NULL, [BuildingId] [int] NULL, " +
-                        "[ChunkId] [int] NULL, [Subject] [nvarchar](400) NULL, [Recipients] [nvarchar](1000) NULL, " +
-                        "[Status] [nvarchar](20) NOT NULL, [Error] [nvarchar](4000) NULL, [MachineName] [nvarchar](100) NULL, " +
-                        "[SentAt] [datetime] NOT NULL);" +
-                        "CREATE TABLE IF NOT EXISTS [EtlDataQuality]([BuildingId] [int] NULL, [ChunkId] [int] NULL, " +
-                        "[SliceId] [nvarchar](50) NULL, [Attempt] [int] NULL, [Stage] [nvarchar](20) NOT NULL, " +
-                        "[CheckId] [nvarchar](100) NOT NULL, [TableName] [nvarchar](50) NOT NULL, [CheckName] [nvarchar](50) NOT NULL, " +
-                        "[Severity] [nvarchar](10) NOT NULL, [TotalCount] [bigint] NOT NULL, [FailedCount] [bigint] NOT NULL, " +
-                        "[FailedPercent] [float] NOT NULL, [ThresholdPercent] [float] NOT NULL, [Status] [nvarchar](10) NOT NULL, " +
-                        "[SamplePersonIds] [nvarchar](1000) NULL, [MachineName] [nvarchar](100) NULL, [CreatedAt] [datetime] NOT NULL);";
+                    command.CommandText = File.ReadAllText("builderddl.sql");
                     command.ExecuteNonQuery();
                 }
 
@@ -146,11 +125,8 @@ namespace org.ohdsi.cdm.presentation.etl
 
                 Settings.Initialize(builderConnectionString, Environment.MachineName);
 
-                // Every Logger.Write/Logger.WriteError call from now on (this process, any chunk
-                // builder, the Lambda/Azure functions it triggers if they set EtlLogConnectionString
-                // to the same value) is persisted into the central "EtlLog" table of builder.db, in
-                // addition to the console - see org.ohdsi.cdm.framework.desktop.Logger.
-                Console.WriteLine($"Central EtlLog table: {builderConnectionString}");
+                // Logs and ETL metadata are written to the shared EtlMonitor event table.
+                Console.WriteLine($"Central EtlMonitor table: {builderConnectionString}");
 
                 Settings.Current.CloudStorageUri = configuration.GetSection("AppSettings")["cloudStorageUri"];
                 Settings.Current.CloudStorageHolder = configuration.GetSection("AppSettings")["cloudStorageHolder"];
@@ -258,6 +234,16 @@ namespace org.ohdsi.cdm.presentation.etl
                 Console.WriteLine($"BatchSize:{Settings.Current.Building.BatchSize}");
                 Console.WriteLine($"BuildingId:{Settings.Current.Building.Id}");
                 Console.WriteLine("building settings - initialized successfully");
+                org.ohdsi.cdm.framework.desktop.Logger.WriteMonitorEvent(
+                    "RunMetadata", "Configured",
+                    $"Vendor={vendor.Name}; SourceDb={sourceDb}; SourceSchema={sourceSchema}; " +
+                    $"VocabularySchema={vocabularySchema}; BatchSize={Settings.Current.Building.BatchSize}",
+                    buildingId: Settings.Current.Building.Id,
+                    source: nameof(Program));
+                org.ohdsi.cdm.framework.desktop.Logger.WriteMonitorEvent(
+                    "RunState", "Started", "ETL run started",
+                    buildingId: Settings.Current.Building.Id,
+                    source: nameof(Program));
 
                 if (skipCdmsource)
                 {
@@ -374,7 +360,7 @@ namespace org.ohdsi.cdm.presentation.etl
                         org.ohdsi.cdm.framework.desktop.Logger.Write(
                             org.ohdsi.cdm.framework.desktop.Enums.LogMessageTypes.Error,
                             $"Post-load validation failed: {result.ChunksWithErrors} chunk(s) with errors, {result.UnbalancedChunks} unbalanced " +
-                            $"(input={result.TotalInput}, success={result.TotalSuccess}, failed={result.TotalFailed}). See EtlReconciliation/EtlLog.",
+                            $"(input={result.TotalInput}, success={result.TotalSuccess}, failed={result.TotalFailed}). See EtlMonitor.",
                             source: $"{nameof(Program)}.Validation");
 
                         if (failOnUnbalancedLoad)
@@ -444,12 +430,18 @@ namespace org.ohdsi.cdm.presentation.etl
                 }
 
                 Console.WriteLine("DONE.");
+                org.ohdsi.cdm.framework.desktop.Logger.WriteMonitorEvent(
+                    "RunState", "Completed", "ETL run completed",
+                    buildingId: Settings.Current.Building.Id,
+                    source: nameof(Program));
                 return Settings.Current.Building.Id.Value;
             }
             
             catch (Exception e)
             {
                 org.ohdsi.cdm.framework.desktop.Logger.WriteError(e, source: $"{nameof(Program)}.{nameof(Main)}");
+                org.ohdsi.cdm.framework.desktop.Logger.WriteMonitorEvent(
+                    "RunState", "Failed", e.Message, source: nameof(Program));
                 throw;
             }
         }
@@ -482,11 +474,13 @@ namespace org.ohdsi.cdm.presentation.etl
                 settings.ThresholdOverrides[pair.Key] = pair.Value;
             foreach (var id in environment.DisabledChecks)
                 settings.DisabledChecks.Add(id);
+            settings.RegexRules.AddRange(environment.RegexRules);
 
             framework.common.DataQuality.DataQualitySettings.Current = settings;
 
             Console.WriteLine(settings.Enabled
-                ? $"[DataQuality] intermediate checks enabled ({framework.common.DataQuality.ChunkDataQualityChecker.Catalogue.Count} checks, " +
+                ? $"[DataQuality] intermediate checks enabled " +
+                  $"({framework.common.DataQuality.ChunkDataQualityChecker.Catalogue.Count + settings.RegexRules.Count} checks, " +
                   $"{settings.ThresholdOverrides.Count} threshold override(s), {settings.DisabledChecks.Count} disabled)"
                 : "[DataQuality] intermediate checks disabled");
 
@@ -495,7 +489,7 @@ namespace org.ohdsi.cdm.presentation.etl
 
         /// <summary>
         /// True when no Error-severity intermediate check failed for this building (as recorded in
-        /// EtlDataQuality by every builder that writes to the central database).
+        /// EtlMonitor by every builder that writes to the central database).
         /// </summary>
         private static bool DataQualityGatePassed(string builderConnectionString)
         {
@@ -510,14 +504,14 @@ namespace org.ohdsi.cdm.presentation.etl
 
                 org.ohdsi.cdm.framework.desktop.Logger.Write(
                     org.ohdsi.cdm.framework.desktop.Enums.LogMessageTypes.Error,
-                    $"Intermediate data quality checks failed for {failed.Count} check(s): {string.Join(" | ", failed)}. See EtlDataQuality.",
+                    $"Intermediate data quality checks failed for {failed.Count} check(s): {string.Join(" | ", failed)}. See EtlMonitor.",
                     source: $"{nameof(Program)}.DataQualityGate");
 
                 return false;
             }
             catch (Exception e)
             {
-                Console.WriteLine($"[DataQuality] could not read EtlDataQuality ({e.Message}) - gate skipped");
+                Console.WriteLine($"[DataQuality] could not read EtlMonitor ({e.Message}) - gate skipped");
                 return true;
             }
         }

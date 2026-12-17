@@ -76,7 +76,7 @@ namespace org.ohdsi.cdm.presentation.lambdabuilder
 
         /// <summary>
         /// This Lambda has no SQL database of its own (it only talks to S3), so central logging
-        /// (see org.ohdsi.cdm.framework.desktop.Logger/EtlLog table) is opt-in here: set the
+        /// (see org.ohdsi.cdm.framework.desktop.Logger/EtlMonitor table) is opt-in here: set the
         /// EtlLogConnectionString environment variable of the function to any reachable SQL Server/
         /// SQLite connection string (e.g. the same one used by the desktop "etl2" orchestrator) to
         /// have every error/warning raised by this function land in that central table too, in

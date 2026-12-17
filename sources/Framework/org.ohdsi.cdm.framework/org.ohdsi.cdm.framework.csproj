@@ -8,6 +8,12 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="Common\DataQuality\regex-validation.json">
+      <LogicalName>org.ohdsi.cdm.framework.common.DataQuality.regex-validation.json</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+
+  <ItemGroup>
     <Compile Remove="Common\PregnancyAlgorithm\**" />
     <EmbeddedResource Remove="Common\PregnancyAlgorithm\**" />
     <None Remove="Common\PregnancyAlgorithm\**" />

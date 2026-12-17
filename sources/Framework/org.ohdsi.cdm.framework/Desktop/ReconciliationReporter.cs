@@ -6,8 +6,8 @@ namespace org.ohdsi.cdm.framework.desktop
 {
     /// <summary>
     /// Reports a <see cref="ReconciliationResult"/>:
-    ///  - always to the console / EtlLog through <see cref="Logger"/> (Info when balanced, Error when not);
-    ///  - best effort to the central <c>EtlReconciliation</c> table (same connection as EtlLog) so
+    ///  - always to the console / EtlMonitor through <see cref="Logger"/> (Info when balanced, Error when not);
+    ///  - best effort to the central <c>EtlMonitor</c> table so
     ///    every balance check, balanced or not, is auditable per building / chunk / slice / attempt.
     /// Reporting never throws: a reporting problem must not break the ETL.
     /// </summary>

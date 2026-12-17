@@ -7,9 +7,9 @@ namespace org.ohdsi.cdm.framework.desktop
     /// <summary>
     /// Reports intermediate data quality results:
     ///  - one summary line per chunk part (Info, or Warning when anything is off);
-    ///  - each failed Error-severity check as an Error (=> EtlLog + support-team notification);
+    ///  - each failed Error-severity check as an Error (=> EtlMonitor + support-team notification);
     ///  - each failed Warning-severity check as a Warning;
-    ///  - every check that found at least one bad record as a row in EtlDataQuality.
+    ///  - every check that found at least one bad record as a row in EtlMonitor.
     /// Never throws.
     /// </summary>
     public static class DataQualityReporter
@@ -40,9 +40,9 @@ namespace org.ohdsi.cdm.framework.desktop
                 foreach (var r in warnings)
                     Logger.Write(LogMessageTypes.Warning, r.Describe(), chunkId, buildingId, source: source);
             }
-            catch
+            catch (Exception e)
             {
-                // never break the ETL because of reporting
+                Console.WriteLine($"[DataQuality] could not report check results: {e.Message}");
             }
 
             var connectionString = Logger.ConnectionString;
@@ -57,9 +57,9 @@ namespace org.ohdsi.cdm.framework.desktop
                 foreach (var r in results.Where(r => r.FailedCount > 0))
                     db.Write(r);
             }
-            catch
+            catch (Exception e)
             {
-                // table missing / DB unreachable - already printed above
+                Console.WriteLine($"[DataQuality] could not persist structured results to EtlMonitor: {e.Message}");
             }
         }
     }

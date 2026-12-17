@@ -6,7 +6,7 @@ using System.Data.Common;
 namespace org.ohdsi.cdm.framework.desktop.DbLayer
 {
     /// <summary>
-    /// Data access for the central <c>EtlLog</c> table.
+    /// Data access for log events in the central <c>EtlMonitor</c> table.
     ///
     /// Every builder/presentation layer (desktop "etl2" orchestrator, AWS Lambda builder/merge
     /// functions, Azure Functions builder, RunValidation, ...) can use this class - through
@@ -26,24 +26,17 @@ namespace org.ohdsi.cdm.framework.desktop.DbLayer
 
         public void Write(LogMessageTypes level, int? buildingId, int? chunkId, long? personId, string source, string message, string exception)
         {
-            const string query =
-                "INSERT INTO EtlLog (BuildingId, ChunkId, PersonId, Level, Source, Message, Exception, MachineName, CreatedAt) " +
-                "VALUES (@buildingId, @chunkId, @personId, @level, @source, @message, @exception, @machineName, @createdAt);";
-
-            using var connection = SqlConnectionHelper.OpenMssqlConnection(_connectionString);
-            using var cmd = SqlConnectionHelper.CreateCommand(query, connection);
-
-            AddParameter(cmd, "@buildingId", DbType.Int32, buildingId.HasValue ? buildingId.Value : DBNull.Value);
-            AddParameter(cmd, "@chunkId", DbType.Int32, chunkId.HasValue ? chunkId.Value : DBNull.Value);
-            AddParameter(cmd, "@personId", DbType.Int64, personId.HasValue ? personId.Value : DBNull.Value);
-            AddParameter(cmd, "@level", DbType.String, level.ToString());
-            AddParameter(cmd, "@source", DbType.String, string.IsNullOrEmpty(source) ? DBNull.Value : source);
-            AddParameter(cmd, "@message", DbType.String, string.IsNullOrEmpty(message) ? DBNull.Value : Truncate(message));
-            AddParameter(cmd, "@exception", DbType.String, string.IsNullOrEmpty(exception) ? DBNull.Value : Truncate(exception));
-            AddParameter(cmd, "@machineName", DbType.String, Environment.MachineName);
-            AddParameter(cmd, "@createdAt", DbType.DateTime, DateTime.UtcNow);
-
-            cmd.ExecuteNonQuery();
+            new DbEtlMonitor(_connectionString).Write(new EtlMonitorEntry
+            {
+                EventType = "Log",
+                BuildingId = buildingId,
+                ChunkId = chunkId,
+                PersonId = personId,
+                Level = level.ToString(),
+                Source = EmptyToNull(source),
+                Message = EmptyToNull(Truncate(message)),
+                Exception = EmptyToNull(Truncate(exception))
+            });
         }
 
         /// <summary>
@@ -52,13 +45,16 @@ namespace org.ohdsi.cdm.framework.desktop.DbLayer
         /// </summary>
         public IEnumerable<(DateTime CreatedAt, int? ChunkId, string Source, string Message)> GetErrors(int buildingId, int top = 200)
         {
-            var query =
-                $"SELECT CreatedAt, ChunkId, Source, Message FROM EtlLog " +
-                $"WHERE BuildingId = {buildingId} AND Level = '{LogMessageTypes.Error}' " +
-                $"ORDER BY CreatedAt DESC";
+            const string query =
+                "SELECT CreatedAt, ChunkId, Source, Message FROM EtlMonitor " +
+                "WHERE EventType = @eventType AND BuildingId = @buildingId AND Level = @level " +
+                "ORDER BY CreatedAt DESC";
 
             using var connection = SqlConnectionHelper.OpenMssqlConnection(_connectionString);
             using var cmd = SqlConnectionHelper.CreateCommand(query, connection);
+            AddParameter(cmd, "@eventType", DbType.String, "Log");
+            AddParameter(cmd, "@buildingId", DbType.Int32, buildingId);
+            AddParameter(cmd, "@level", DbType.String, LogMessageTypes.Error.ToString());
             using var reader = cmd.ExecuteReader();
 
             var count = 0;
@@ -81,6 +77,8 @@ namespace org.ohdsi.cdm.framework.desktop.DbLayer
             parameter.Value = value ?? DBNull.Value;
             cmd.Parameters.Add(parameter);
         }
+
+        private static string? EmptyToNull(string value) => string.IsNullOrEmpty(value) ? null : value;
 
         private static string Truncate(string value) => value.Length > 4000 ? value[..4000] : value;
     }

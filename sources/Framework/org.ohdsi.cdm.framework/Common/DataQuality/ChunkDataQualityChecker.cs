@@ -1,5 +1,9 @@
 using org.ohdsi.cdm.framework.common.Builder;
 using org.ohdsi.cdm.framework.common.Omop;
+using System.Collections;
+using System.Globalization;
+using System.Reflection;
+using System.Text.RegularExpressions;
 
 namespace org.ohdsi.cdm.framework.common.DataQuality
 {
@@ -31,13 +35,43 @@ namespace org.ohdsi.cdm.framework.common.DataQuality
         private static readonly Dictionary<string, DataQualityCheck> CatalogueById =
             Catalogue.ToDictionary(c => c.Id, StringComparer.OrdinalIgnoreCase);
 
+        private static readonly IReadOnlyDictionary<string, string> TableCollections =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["PERSON"] = nameof(ChunkData.Persons),
+                ["DEATH"] = nameof(ChunkData.Deaths),
+                ["NOTE"] = nameof(ChunkData.Note),
+                ["NOTE_NLP"] = nameof(ChunkData.NoteNlp),
+                ["EPISODE"] = nameof(ChunkData.Episode),
+                ["EPISODE_EVENT"] = nameof(ChunkData.EpisodeEvent),
+                ["OBSERVATION_PERIOD"] = nameof(ChunkData.ObservationPeriods),
+                ["PAYER_PLAN_PERIOD"] = nameof(ChunkData.PayerPlanPeriods),
+                ["CONDITION_OCCURRENCE"] = nameof(ChunkData.ConditionOccurrences),
+                ["DRUG_EXPOSURE"] = nameof(ChunkData.DrugExposures),
+                ["PROCEDURE_OCCURRENCE"] = nameof(ChunkData.ProcedureOccurrences),
+                ["OBSERVATION"] = nameof(ChunkData.Observations),
+                ["MEASUREMENT"] = nameof(ChunkData.Measurements),
+                ["VISIT_OCCURRENCE"] = nameof(ChunkData.VisitOccurrences),
+                ["VISIT_DETAIL"] = nameof(ChunkData.VisitDetails),
+                ["CONDITION_ERA"] = nameof(ChunkData.ConditionEra),
+                ["DRUG_ERA"] = nameof(ChunkData.DrugEra),
+                ["COHORT"] = nameof(ChunkData.Cohort),
+                ["DEVICE_EXPOSURE"] = nameof(ChunkData.DeviceExposure),
+                ["COST"] = nameof(ChunkData.Cost),
+                ["FACT_RELATIONSHIP"] = nameof(ChunkData.FactRelationships)
+            };
+
         private readonly object _sync = new();
         private readonly Dictionary<string, Counter> _counters = new(StringComparer.OrdinalIgnoreCase);
         private readonly DataQualitySettings _settings;
+        private readonly List<ConfiguredRegexRule> _regexRules;
+        private readonly List<DataQualityCheck> _checks;
 
         public ChunkDataQualityChecker(DataQualitySettings? settings = null)
         {
             _settings = settings ?? DataQualitySettings.Current;
+            _regexRules = _settings.RegexRules.Select(CreateRegexRule).ToList();
+            _checks = Catalogue.Concat(_regexRules.Select(r => r.Check)).ToList();
         }
 
         private static List<DataQualityCheck> BuildCatalogue()
@@ -102,14 +136,17 @@ namespace org.ohdsi.cdm.framework.common.DataQuality
         /// </summary>
         public void Evaluate(ChunkData? data)
         {
-            if (data?.Persons == null || !_settings.Enabled)
+            if (data == null || !_settings.Enabled)
                 return;
 
             lock (_sync)
             {
                 try
                 {
-                    EvaluateCore(data);
+                    if (data.Persons != null)
+                        EvaluateCore(data);
+
+                    EvaluateRegexRules(data);
                 }
                 catch (Exception e)
                 {
@@ -263,6 +300,81 @@ namespace org.ohdsi.cdm.framework.common.DataQuality
             }
         }
 
+        private static ConfiguredRegexRule CreateRegexRule(RegexDataQualityRule rule)
+        {
+            var table = rule.Table.Trim().ToUpperInvariant();
+            if (!TableCollections.TryGetValue(table, out var collectionName))
+                throw new InvalidDataException($"Regex rule references unsupported CDM table '{rule.Table}'.");
+
+            var collection = typeof(ChunkData).GetProperty(collectionName)
+                ?? throw new InvalidOperationException($"ChunkData collection '{collectionName}' was not found.");
+            var recordType = collection.PropertyType.GetGenericArguments().Single();
+            var fieldName = Normalize(rule.Field);
+            var field = recordType.GetProperties()
+                .SingleOrDefault(p => Normalize(p.Name) == fieldName);
+
+            if (field == null)
+                throw new InvalidDataException($"Regex rule field '{rule.Field}' was not found on CDM table '{table}'.");
+
+            var personId = recordType.GetProperties()
+                .SingleOrDefault(p => string.Equals(p.Name, "PersonId", StringComparison.OrdinalIgnoreCase));
+            var check = new DataQualityCheck(table, $"regex_{rule.Field.Trim()}",
+                $"Value of {rule.Field} must match the configured regular expression",
+                rule.Severity, rule.ThresholdPercent, rule.Field.Trim(), rule.Pattern);
+            var regex = new Regex(rule.Pattern, RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+
+            return new ConfiguredRegexRule(rule, collection, field, personId, check, regex);
+        }
+
+        private void EvaluateRegexRules(ChunkData data)
+        {
+            foreach (var rule in _regexRules)
+            {
+                if (_settings.IsDisabled(rule.Check))
+                    continue;
+
+                if (rule.Collection.GetValue(data) is not IEnumerable records)
+                    continue;
+
+                if (!_counters.TryGetValue(rule.Check.Id, out var counter))
+                {
+                    counter = new Counter(rule.Check);
+                    _counters.Add(rule.Check.Id, counter);
+                }
+
+                foreach (var record in records)
+                {
+                    if (record == null)
+                        continue;
+
+                    var rawValue = rule.Field.GetValue(record);
+                    var text = rawValue switch
+                    {
+                        null => string.Empty,
+                        IFormattable value => value.ToString(null, CultureInfo.InvariantCulture) ?? string.Empty,
+                        _ => rawValue.ToString() ?? string.Empty
+                    };
+
+                    var matches = false;
+                    try
+                    {
+                        matches = rule.Regex.IsMatch(text);
+                    }
+                    catch (RegexMatchTimeoutException)
+                    {
+                        Console.WriteLine($"[DataQuality] regex timed out for {rule.Check.Id}; value treated as invalid");
+                    }
+
+                    var personId = rule.PersonId?.GetValue(record);
+                    counter.Add(!matches,
+                        personId == null ? null : Convert.ToInt64(personId, CultureInfo.InvariantCulture));
+                }
+            }
+        }
+
+        private static string Normalize(string value) =>
+            new(value.Where(char.IsLetterOrDigit).Select(char.ToUpperInvariant).ToArray());
+
         /// <summary>
         /// DataRecordExtensions.GetDateTime turns missing/unparseable source dates into
         /// DateTime.MinValue silently - this is where that becomes visible.
@@ -316,7 +428,7 @@ namespace org.ohdsi.cdm.framework.common.DataQuality
         {
             lock (_sync)
             {
-                return Catalogue
+                return _checks
                     .Where(c => _counters.TryGetValue(c.Id, out var counter) && counter.Total > 0)
                     .Select(c =>
                     {
@@ -336,6 +448,9 @@ namespace org.ohdsi.cdm.framework.common.DataQuality
             public List<long> Samples { get; } = [];
 
             public void Add(bool failed, long personId)
+                => Add(failed, (long?)personId);
+
+            public void Add(bool failed, long? personId)
             {
                 Total++;
 
@@ -344,9 +459,17 @@ namespace org.ohdsi.cdm.framework.common.DataQuality
 
                 Failed++;
 
-                if (Samples.Count < SampleSize && !Samples.Contains(personId))
-                    Samples.Add(personId);
+                if (personId.HasValue && Samples.Count < SampleSize && !Samples.Contains(personId.Value))
+                    Samples.Add(personId.Value);
             }
         }
+
+        private sealed record ConfiguredRegexRule(
+            RegexDataQualityRule Rule,
+            PropertyInfo Collection,
+            PropertyInfo Field,
+            PropertyInfo? PersonId,
+            DataQualityCheck Check,
+            Regex Regex);
     }
 }
