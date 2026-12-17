@@ -1,0 +1,227 @@
+﻿using org.ohdsi.cdm.framework.common.Base;
+using org.ohdsi.cdm.framework.common.Builder;
+using org.ohdsi.cdm.framework.Common.Utility.Validation;
+using org.ohdsi.cdm.framework.common.DataQuality;
+using org.ohdsi.cdm.framework.desktop.Enums;
+using org.ohdsi.cdm.framework.desktop.Helpers;
+using System.Data.Odbc;
+using System.Diagnostics;
+using System.Text;
+
+namespace org.ohdsi.cdm.framework.desktop.Base
+{
+    public class DatabaseChunkPart : ChunkPart
+    {
+        public ChunkData ChunkData { get; private set; }
+
+        /// <summary>
+        /// Input PK == success PK + failed PK balance for what this part has written.
+        /// </summary>
+        public ReconciliationLedger Reconciliation { get; private set; } = new();
+
+        /// <summary>
+        /// Intermediate (PreLoad) data quality checks on the transformed records before they are written.
+        /// </summary>
+        public ChunkDataQualityChecker DataQuality { get; private set; } = new();
+
+        public DatabaseChunkPart(int chunkId, Func<IPersonBuilder> createPersonBuilder, string prefix, int attempt) : base(chunkId, createPersonBuilder, prefix, attempt)
+        {
+            ChunkData = new ChunkData(ChunkId, int.Parse(Prefix));
+            PersonBuilders = [];
+            OffsetManager = new KeyMasterOffsetManager(ChunkId, int.Parse(Prefix), 0);
+        }
+
+        public void Reset()
+        {
+            Reconciliation = new ReconciliationLedger();
+            DataQuality = new ChunkDataQualityChecker();
+            ChunkData = new ChunkData(ChunkId, int.Parse(Prefix));
+            PersonBuilders = [];
+            OffsetManager = new KeyMasterOffsetManager(ChunkId, int.Parse(Prefix), 0);
+        }
+
+        public KeyValuePair<string, Exception> Load2(OdbcConnection connection)
+        {
+            var fileName = string.Empty;
+            var query = string.Empty;
+            var connectionString = string.Empty;
+            var sourceEngine = string.Empty;
+
+            try
+            {
+                var timer = new Stopwatch();
+                timer.Start();
+                foreach (var qd in Settings.Settings.Current.Building.SourceQueryDefinitions)
+                {
+                    if (qd.Providers != null) continue;
+                    if (qd.Locations != null) continue;
+                    if (qd.CareSites != null) continue;
+
+                    fileName = qd.FileName;
+
+                    var sql = GetSqlHelper.GetSql(Settings.Settings.Current.Building.SourceEngine.Database,
+                        qd.GetSql(Settings.Settings.Current.Building.Vendor,
+                            Settings.Settings.Current.Building.SourceSchemaName, Settings.Settings.Current.Building.SourceSchemaName),
+                        Settings.Settings.Current.Building.SourceSchemaName);
+
+                    if (string.IsNullOrEmpty(sql))
+                        continue;
+
+                    var q = string.Format(sql, ChunkId);
+
+                    using var cdm = Settings.Settings.Current.Building.SourceEngine.GetCommand(q, connection);
+                    using var reader =
+                        Settings.Settings.Current.Building.SourceEngine.ReadChunkData(connection, cdm, qd, ChunkId,
+                            Prefix);
+                    while (reader.Read())
+                    {
+                        PopulateData(qd, reader);
+                    }
+                }
+
+                timer.Stop();
+            }
+            catch (Exception e)
+            {
+                var info = new StringBuilder();
+                info.AppendLine("SourceEngine=" + sourceEngine);
+                info.AppendLine("SourceConnectionString=" + connectionString);
+                info.AppendLine("File name=" + fileName);
+                info.AppendLine("Query:");
+                info.AppendLine(query);
+
+                return new KeyValuePair<string, Exception>(info.ToString(), e);
+            }
+
+
+            return new KeyValuePair<string, Exception>(null, null);
+        }
+
+
+        public KeyValuePair<string, Exception> Load()
+        {
+            var query = "";
+            var connectionString = "";
+            var sourceEngine = "";
+
+            try
+            {
+                var timer = new Stopwatch();
+                timer.Start();
+                foreach (var qd in Settings.Settings.Current.Building.SourceQueryDefinitions)
+                {
+                    if (qd.Providers != null) continue;
+                    if (qd.Locations != null) continue;
+                    if (qd.CareSites != null) continue;
+
+                    var sql = GetSqlHelper.GetSql(Settings.Settings.Current.Building.SourceEngine.Database,
+                            qd.GetSql(Settings.Settings.Current.Building.Vendor, Settings.Settings.Current.Building.SourceSchemaName, Settings.Settings.Current.Building.SourceSchemaName), Settings.Settings.Current.Building.SourceSchemaName);
+
+                    if (string.IsNullOrEmpty(sql)) continue;
+
+                    if (Settings.Settings.Current.Building.SourceEngine.Database != Database.Redshift)
+                    {
+                        var q = string.Format(sql, ChunkId);
+                        query = q;
+                        connectionString = Settings.Settings.Current.Building.SourceConnectionString;
+                        sourceEngine = Settings.Settings.Current.Building.SourceEngine.Database.ToString();
+
+                        using var conn = Settings.Settings.Current.Building.SourceEngine.GetConnection(Settings.Settings.Current.Building.SourceConnectionString);
+                        using var cdm = Settings.Settings.Current.Building.SourceEngine.GetCommand(q, conn);
+                        using var reader = Settings.Settings.Current.Building.SourceEngine.ReadChunkData(conn, cdm, qd, ChunkId, Prefix);
+                        while (reader.Read())
+                        {
+                            PopulateData(qd, reader);
+                        }
+                    }
+                    else
+                    {
+                        using var reader = Settings.Settings.Current.Building.SourceEngine.ReadChunkData(null, null, qd, ChunkId, Prefix);
+                        while (reader.Read())
+                        {
+                            PopulateData(qd, reader);
+                        }
+                    }
+
+                }
+                timer.Stop();
+            }
+            catch (Exception e)
+            {
+                var info = new StringBuilder();
+                info.AppendLine("SourceEngine=" + sourceEngine);
+                info.AppendLine("SourceConnectionString=" + connectionString);
+                info.AppendLine("Query:");
+                info.AppendLine(query);
+
+                return new KeyValuePair<string, Exception>(info.ToString(), e);
+            }
+
+
+            return new KeyValuePair<string, Exception>(null, null);
+        }
+
+        public void Build()
+        {
+            Console.WriteLine($"Building CDM chunkId={ChunkId} ...");
+
+            foreach (var pb in PersonBuilders)
+            {
+                var personsBefore = ChunkData.Persons.Count;
+                var result = pb.Value.Value.Build(ChunkData, OffsetManager);
+                ChunkData.AddAttrition(pb.Key, result);
+                Reconciliation.RegisterBuilt(pb.Key, result,
+                    ReconciliationLedger.PersonAdded(ChunkData.Persons, personsBefore, pb.Key));
+            }
+
+            PersonBuilders.Clear();
+            PersonBuilders = null;
+
+            // Intermediate data quality gate: transformed records, before they are written. Done here
+            // (once per batch) rather than in Save(), which can be retried several times.
+            if (ChunkDataQualityChecker.AppliesTo(Settings.Settings.Current.Building.Vendor?.Name))
+                DataQuality.Evaluate(ChunkData);
+
+            Console.WriteLine($"Building CDM chunkId={ChunkId} - complete");
+        }
+
+        public void Save()
+        {
+            Console.WriteLine($"Saving chunkId={ChunkId} ...");
+            Console.WriteLine("DestinationConnectionString=" + Settings.Settings.Current.Building.DestinationConnectionString);
+
+            if (Settings.Settings.Current.Building.Vendor.Name != "Era" &&
+                ChunkData.Persons.Count == 0)
+            {
+                // Nothing is written here - not even METADATA_TMP for persons rejected by attrition -
+                // so none of them is loaded: report them as unaccounted rather than losing them silently.
+                Reconciliation.CommitNotSaved();
+                ChunkData.Clean();
+                return;
+            }
+
+            var saver = Settings.Settings.Current.Building.DestinationEngine.GetSaver();
+
+            var timer = new Stopwatch();
+            timer.Start();
+            using (saver)
+            {
+                saver.Create(Settings.Settings.Current.Building.DestinationConnectionString).Save(ChunkData, OffsetManager);
+            }
+            timer.Stop();
+
+            Reconciliation.CommitSaved();
+
+            Console.WriteLine($"Saving chunkId={ChunkId} - complete");
+
+            ChunkData.Clean();
+            GC.Collect();
+        }
+
+        public void Clean()
+        {
+            ChunkData.Clean();
+            ChunkData = null;
+        }
+    }
+}
